@@ -27,6 +27,9 @@ enum WaypointType {
 interface WaypointSettings {
 	waypointFlag: string;
 	landmarkFlag: string;
+	wrapperType: "comment" | "span";
+	waypointWord: string;
+	landmarkWord: string;
 	stopScanAtFolderNotes: boolean;
 	showFolderNotes: boolean;
 	showNonMarkdownFiles: boolean;
@@ -44,6 +47,9 @@ interface WaypointSettings {
 const DEFAULT_SETTINGS: WaypointSettings = {
 	waypointFlag: "%% Waypoint %%",
 	landmarkFlag: "%% Landmark %%",
+	wrapperType: "comment",
+	waypointWord: "Waypoint",
+	landmarkWord: "Landmark",
 	stopScanAtFolderNotes: false,
 	showFolderNotes: false,
 	showNonMarkdownFiles: false,
@@ -64,6 +70,11 @@ export default class Waypoint extends Plugin {
 	static readonly END_WAYPOINT = "%% End Waypoint %%";
 	static readonly BEGIN_LANDMARK = "%% Begin Landmark %%";
 	static readonly END_LANDMARK = "%% End Landmark %%";
+
+	static readonly BEGIN_WAYPOINT_SPAN = '<span id="Begin Waypoint"/>';
+	static readonly END_WAYPOINT_SPAN = '<span id="End Waypoint"/>';
+	static readonly BEGIN_LANDMARK_SPAN = '<span id="Begin Landmark"/>';
+	static readonly END_LANDMARK_SPAN = '<span id="End Landmark"/>';
 
 	foldersWithChanges = new Set<TFolder>();
 	settings: WaypointSettings;
@@ -206,11 +217,20 @@ export default class Waypoint extends Plugin {
 	 * Get the string indices of the begin and end points for the given waypoint.
 	 */
 	async getWaypointBounds(flag: string): Promise<[string, string] | [null, null]> {
-		if (flag === WaypointType.Waypoint) {
-			return [Waypoint.BEGIN_WAYPOINT, Waypoint.END_WAYPOINT];
-		}
-		if (flag === WaypointType.Landmark) {
-			return [Waypoint.BEGIN_LANDMARK, Waypoint.END_LANDMARK];
+		if (this.settings.wrapperType === "span") {
+			if (flag === WaypointType.Waypoint) {
+				return [Waypoint.BEGIN_WAYPOINT_SPAN, Waypoint.END_WAYPOINT_SPAN];
+			}
+			if (flag === WaypointType.Landmark) {
+				return [Waypoint.BEGIN_LANDMARK_SPAN, Waypoint.END_LANDMARK_SPAN];
+			}
+		} else {
+			if (flag === WaypointType.Waypoint) {
+				return [Waypoint.BEGIN_WAYPOINT, Waypoint.END_WAYPOINT];
+			}
+			if (flag === WaypointType.Landmark) {
+				return [Waypoint.BEGIN_LANDMARK, Waypoint.END_LANDMARK];
+			}
 		}
 		return [null, null];
 	}
@@ -226,6 +246,22 @@ export default class Waypoint extends Plugin {
 		}
 		console.error("Error: Invalid waypoint type: " + type);
 		return null;
+	}
+
+	hasWaypoint(content: string): boolean {
+		return content.includes(Waypoint.BEGIN_WAYPOINT) ||
+			content.includes(Waypoint.BEGIN_WAYPOINT_SPAN) ||
+			content.includes(`%% ${this.settings.waypointWord} %%`) ||
+			content.includes(`<span id="${this.settings.waypointWord}"/>`) ||
+			content.includes(this.settings.waypointFlag);
+	}
+
+	hasLandmark(content: string): boolean {
+		return content.includes(Waypoint.BEGIN_LANDMARK) ||
+			content.includes(Waypoint.BEGIN_LANDMARK_SPAN) ||
+			content.includes(`%% ${this.settings.landmarkWord} %%`) ||
+			content.includes(`<span id="${this.settings.landmarkWord}"/>`) ||
+			content.includes(this.settings.landmarkFlag);
 	}
 
 	/**
@@ -259,13 +295,27 @@ export default class Waypoint extends Plugin {
 		let initialWaypoint = false;
 		for (let i = 0; i < lines.length; i++) {
 			const trimmed = lines[i].trim();
-			if (waypointStart === -1 && (trimmed.includes(waypointFlag) || trimmed.includes(beginWaypoint))) {
+			
+			const isInitialFlag = flagType === WaypointType.Waypoint 
+				? (trimmed.includes(`%% ${this.settings.waypointWord} %%`) || trimmed.includes(`<span id="${this.settings.waypointWord}"/>`) || trimmed.includes(this.settings.waypointFlag))
+				: (trimmed.includes(`%% ${this.settings.landmarkWord} %%`) || trimmed.includes(`<span id="${this.settings.landmarkWord}"/>`) || trimmed.includes(this.settings.landmarkFlag));
+			
+			const isBegin = flagType === WaypointType.Waypoint
+				? (isInitialFlag || trimmed.includes(Waypoint.BEGIN_WAYPOINT) || trimmed.includes(Waypoint.BEGIN_WAYPOINT_SPAN))
+				: (isInitialFlag || trimmed.includes(Waypoint.BEGIN_LANDMARK) || trimmed.includes(Waypoint.BEGIN_LANDMARK_SPAN));
+
+			if (waypointStart === -1 && isBegin) {
 				isCallout = trimmed.startsWith(">");
-				initialWaypoint = trimmed.includes(waypointFlag);
+				initialWaypoint = isInitialFlag;
 				waypointStart = i;
 				continue;
 			}
-			if (waypointStart !== -1 && trimmed.includes(endWaypoint)) {
+
+			const isEnd = flagType === WaypointType.Waypoint
+				? (trimmed.includes(Waypoint.END_WAYPOINT) || trimmed.includes(Waypoint.END_WAYPOINT_SPAN))
+				: (trimmed.includes(Waypoint.END_LANDMARK) || trimmed.includes(Waypoint.END_LANDMARK_SPAN));
+
+			if (waypointStart !== -1 && isEnd) {
 				waypointEnd = i;
 				break;
 			}
@@ -383,7 +433,7 @@ export default class Waypoint extends Plugin {
 						return text;
 					}
 					const content = await this.app.vault.cachedRead(folderNote);
-					if (content.includes(Waypoint.BEGIN_WAYPOINT) || content.includes(this.settings.waypointFlag)) {
+					if (this.hasWaypoint(content)) {
 						return text;
 					}
 				}
@@ -515,11 +565,11 @@ export default class Waypoint extends Plugin {
 			if (folderNote instanceof TFile) {
 				this.log("Found folder note: " + folderNote.path);
 				const text = await this.app.vault.cachedRead(folderNote);
-				if (text.includes(Waypoint.BEGIN_WAYPOINT) || text.includes(this.settings.waypointFlag)) {
+				if (this.hasWaypoint(text)) {
 					this.log("Found parent waypoint!");
 					return [WaypointType.Waypoint, folderNote];
 				}
-				if (text.includes(Waypoint.BEGIN_LANDMARK) || text.includes(this.settings.landmarkFlag)) {
+				if (this.hasLandmark(text)) {
 					this.log("Found parent landmark!");
 					return [WaypointType.Landmark, folderNote];
 				}
@@ -550,7 +600,36 @@ export default class Waypoint extends Plugin {
 	}
 
 	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+		const data = await this.loadData();
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
+
+		if (data) {
+			if (data.waypointFlag !== undefined && data.waypointWord === undefined) {
+				const match = data.waypointFlag.match(/^%%\s*(.*?)\s*%%$/);
+				if (match) {
+					this.settings.waypointWord = match[1];
+					this.settings.wrapperType = "comment";
+				}
+			}
+			if (data.landmarkFlag !== undefined && data.landmarkWord === undefined) {
+				const match = data.landmarkFlag.match(/^%%\s*(.*?)\s*%%$/);
+				if (match) {
+					this.settings.landmarkWord = match[1];
+				}
+			}
+		}
+
+		this.updateFlags();
+	}
+
+	updateFlags() {
+		if (this.settings.wrapperType === "span") {
+			this.settings.waypointFlag = `<span id="${this.settings.waypointWord}"/>`;
+			this.settings.landmarkFlag = `<span id="${this.settings.landmarkWord}"/>`;
+		} else {
+			this.settings.waypointFlag = `%% ${this.settings.waypointWord} %%`;
+			this.settings.landmarkFlag = `%% ${this.settings.landmarkWord} %%`;
+		}
 	}
 
 	async saveSettings() {
@@ -682,36 +761,41 @@ class WaypointSettingsTab extends PluginSettingTab {
 					})
 			);
 		new Setting(containerEl)
-			.setName("Waypoint Flag")
-			.setDesc("Text flag that triggers waypoint generation in a folder note. Must be surrounded by double-percent signs.")
+			.setName("Wrapper Type")
+			.setDesc("The syntax used to wrap the waypoint triggers and bounds.")
+			.addDropdown((dropdown) => dropdown
+				.addOption("comment", "Obsidian Comment (%%)")
+				.addOption("span", 'HTML Span (<span id="..."/>)')
+				.setValue(this.plugin.settings.wrapperType)
+				.onChange(async (value) => {
+					this.plugin.settings.wrapperType = value as "comment" | "span";
+					this.plugin.updateFlags();
+					await this.plugin.saveSettings();
+				})
+			);
+		new Setting(containerEl)
+			.setName("Waypoint Word")
+			.setDesc("The word that triggers waypoint generation.")
 			.addText((text) =>
 				text
-					.setPlaceholder(DEFAULT_SETTINGS.waypointFlag)
-					.setValue(this.plugin.settings.waypointFlag)
+					.setPlaceholder(DEFAULT_SETTINGS.waypointWord)
+					.setValue(this.plugin.settings.waypointWord)
 					.onChange(async (value) => {
-						if (value && value.startsWith("%%") && value.endsWith("%%") && value !== "%%" && value !== "%%%" && value !== "%%%%") {
-							this.plugin.settings.waypointFlag = value;
-						} else {
-							this.plugin.settings.waypointFlag = DEFAULT_SETTINGS.waypointFlag;
-							console.error("Error: Waypoint flag must be surrounded by double-percent signs.");
-						}
+						this.plugin.settings.waypointWord = value || DEFAULT_SETTINGS.waypointWord;
+						this.plugin.updateFlags();
 						await this.plugin.saveSettings();
 					})
 			);
 		new Setting(containerEl)
-			.setName("Landmark Flag")
-			.setDesc("Text flag that triggers landmark generation in a folder note. Must be surrounded by double-percent signs.")
+			.setName("Landmark Word")
+			.setDesc("The word that triggers landmark generation.")
 			.addText((text) =>
 				text
-					.setPlaceholder(DEFAULT_SETTINGS.landmarkFlag)
-					.setValue(this.plugin.settings.landmarkFlag)
+					.setPlaceholder(DEFAULT_SETTINGS.landmarkWord)
+					.setValue(this.plugin.settings.landmarkWord)
 					.onChange(async (value) => {
-						if (value && value.startsWith("%%") && value.endsWith("%%") && value !== "%%" && value !== "%%%" && value !== "%%%%") {
-							this.plugin.settings.landmarkFlag = value;
-						} else {
-							this.plugin.settings.landmarkFlag = DEFAULT_SETTINGS.landmarkFlag;
-							console.error("Error: Landmark flag must be surrounded by double-percent signs.");
-						}
+						this.plugin.settings.landmarkWord = value || DEFAULT_SETTINGS.landmarkWord;
+						this.plugin.updateFlags();
 						await this.plugin.saveSettings();
 					})
 			);
