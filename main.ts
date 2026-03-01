@@ -244,7 +244,7 @@ export default class Waypoint extends Plugin {
 			}
 		}
 		const [beginWaypoint, endWaypoint] = await this.getWaypointBounds(flagType);
-		let waypoint = `${beginWaypoint}\n${fileTree}\n\n${endWaypoint}`;
+		let waypoint = `${beginWaypoint}\n${fileTree}\n${endWaypoint}`;
 		if (beginWaypoint === null || endWaypoint === null) {
 			console.error("Error: Waypoint bounds not found, unable to continue.");
 			return;
